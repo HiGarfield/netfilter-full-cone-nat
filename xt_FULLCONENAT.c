@@ -150,20 +150,22 @@ struct tuple_list {
   struct list_head list;
 };
 
-#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
-struct notifier_block ct_event_notifier;
-#else
-struct nf_ct_event_notifier ct_event_notifier;
-#endif
 int tg_refer_count = 0;
 
 /* per-netns conntrack event notifier state: each netns that has an
- * active FULLCONENAT rule registers its own notifier, so rules in
- * different netns do not clobber each other and are torn down
- * independently. */
+ * active FULLCONENAT rule owns and registers its own notifier block,
+ * so rules in different netns do not clobber each other and are torn
+ * down independently.  Under CONFIG_NF_CONNTRACK_CHAIN_EVENTS the
+ * notifier block contains a chain linkage (notifier_block.next), so
+ * sharing one block between netns chains would corrupt them. */
 struct fullconenat_net {
   int refcount;             /* number of FULLCONENAT targets in this netns */
   int notifier_registered;
+#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
+  struct notifier_block notifier;
+#else
+  struct nf_ct_event_notifier notifier;
+#endif
 };
 
 /* pernet_operations.id is an unsigned int * since Linux 4.10; on older
@@ -1373,36 +1375,33 @@ static int fullconenat_tg_check(const struct xt_tgchk_param *par)
 
   pr_debug("xt_FULLCONENAT: fullconenat_tg_check(): tg_refer_count is now %d\n", tg_refer_count);
 
-  if (tg_refer_count == 1) {
-#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
-    ct_event_notifier.notifier_call = ct_event_cb;
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
-    ct_event_notifier.ct_event = ct_event_cb;
-    ct_event_notifier.exp_event = exp_event_cb;
-#else
-    ct_event_notifier.fcn = ct_event_cb;
-#endif
-  }
-
   /* register a conntrack destroy notifier for this netns only.
    * a netns without any active target never holds a notifier, and the
    * notifier is shared by every target of that netns. */
   fn = net_generic(par->net, fullconenat_net_id);
   fn->refcount++;
   if (fn->notifier_registered == 0) {
+#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
+    fn->notifier.notifier_call = ct_event_cb;
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+    fn->notifier.ct_event = ct_event_cb;
+    fn->notifier.exp_event = exp_event_cb;
+#else
+    fn->notifier.fcn = ct_event_cb;
+#endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
     /* since 5.15, nf_conntrack_register_notifier() returns void and
      * replaces an existing notifier; only call it when none is
      * registered in this netns, so we never clobber other users. */
     if (!READ_ONCE(par->net->ct.nf_conntrack_event_cb)) {
-      fullconenat_ct_notifier_register(par->net, &ct_event_notifier);
+      fullconenat_ct_notifier_register(par->net, &fn->notifier);
       fn->notifier_registered = 1;
       pr_debug("xt_FULLCONENAT: fullconenat_tg_check(): ct_event_notifier registered\n");
     } else {
       printk("xt_FULLCONENAT: warning: a conntrack notifier is already registered in this netns. Disable active GC for mappings.\n");
     }
 #else
-    if (fullconenat_ct_notifier_register(par->net, &ct_event_notifier) == 0) {
+    if (fullconenat_ct_notifier_register(par->net, &fn->notifier) == 0) {
       fn->notifier_registered = 1;
       pr_debug("xt_FULLCONENAT: fullconenat_tg_check(): ct_event_notifier registered\n");
     } else {
@@ -1436,7 +1435,7 @@ static void fullconenat_notifier_put(struct net *net, bool force)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
     nf_conntrack_unregister_notifier(net);
 #else
-    fullconenat_ct_notifier_unregister(net, &ct_event_notifier);
+    fullconenat_ct_notifier_unregister(net, &fn->notifier);
 #endif
     fn->notifier_registered = 0;
 
