@@ -377,11 +377,11 @@ static uint16_t find_appropriate_port6(struct net *net, const struct nf_conntrac
 #else
 static uint16_t find_appropriate_port6(struct net *net, const u16 zone, const uint16_t original_port, const union nf_inet_addr *ext_ip, const struct nf_nat_range *range) {
 #endif
-  uint16_t min, start, selected, range_size, i;
+  u32 min, start, selected, range_size, i;
   struct nat_mapping6* mapping = NULL;
 
   if (range->flags & NF_NAT_RANGE_PROTO_SPECIFIED) {
-    uint16_t max = be16_to_cpu((range->max_proto).udp.port);
+    u32 max = be16_to_cpu((range->max_proto).udp.port);
     min = be16_to_cpu((range->min_proto).udp.port);
     if (unlikely(max < min)) {
       /* invalid range from userspace; fall back to the default range. */
@@ -402,13 +402,13 @@ static uint16_t find_appropriate_port6(struct net *net, const u16 zone, const ui
 
     /* select a random starting point */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
-    start = (uint16_t)(get_random_u32() % (u32)range_size);
+    start = get_random_u32() % range_size;
 #else
-    start = (uint16_t)(prandom_u32() % (u32)range_size);
+    start = prandom_u32() % range_size;
 #endif
   } else {
 
-    if ((original_port >= min && original_port <= min + range_size - 1)
+    if (((u32)original_port >= min && (u32)original_port <= min + range_size - 1)
       || !(range->flags & NF_NAT_RANGE_PROTO_SPECIFIED)) {
       /* 1. try to preserve the port if it's available */
       mapping = get_mapping6_by_ext_port(original_port, ext_ip, net, zone);
@@ -424,18 +424,18 @@ static uint16_t find_appropriate_port6(struct net *net, const u16 zone, const ui
   for (i = 0; i < range_size; i++) {
     /* 2. try to find an available port */
     selected = min + ((start + i) % range_size);
-    mapping = get_mapping6_by_ext_port(selected, ext_ip, net, zone);
+    mapping = get_mapping6_by_ext_port((uint16_t)selected, ext_ip, net, zone);
     if (mapping == NULL) {
-      return selected;
+      return (uint16_t)selected;
     }
   }
 
   /* 3. at least we tried. override a previous mapping. */
   selected = min + start;
-  mapping = get_mapping6_by_ext_port(selected, ext_ip, net, zone);
+  mapping = get_mapping6_by_ext_port((uint16_t)selected, ext_ip, net, zone);
   kill_mapping6(mapping);
 
-  return selected;
+  return (uint16_t)selected;
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
@@ -1081,11 +1081,11 @@ static uint16_t find_appropriate_port(struct net *net, const struct nf_conntrack
 #else
 static uint16_t find_appropriate_port(struct net *net, const u16 zone, const uint16_t original_port, const __be32 ext_ip, const struct nf_nat_ipv4_range *range) {
 #endif
-  uint16_t min, start, selected, range_size, i;
+  u32 min, start, selected, range_size, i;
   struct nat_mapping* mapping = NULL;
 
   if (range->flags & NF_NAT_RANGE_PROTO_SPECIFIED) {
-    uint16_t max = be16_to_cpu((range->max).udp.port);
+    u32 max = be16_to_cpu((range->max).udp.port);
     min = be16_to_cpu((range->min).udp.port);
     if (unlikely(max < min)) {
       /* invalid range from userspace; fall back to the default range. */
@@ -1106,13 +1106,13 @@ static uint16_t find_appropriate_port(struct net *net, const u16 zone, const uin
 
     /* select a random starting point */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
-    start = (uint16_t)(get_random_u32() % (u32)range_size);
+    start = get_random_u32() % range_size;
 #else
-    start = (uint16_t)(prandom_u32() % (u32)range_size);
+    start = prandom_u32() % range_size;
 #endif
   } else {
 
-    if ((original_port >= min && original_port <= min + range_size - 1)
+    if (((u32)original_port >= min && (u32)original_port <= min + range_size - 1)
       || !(range->flags & NF_NAT_RANGE_PROTO_SPECIFIED)) {
       /* 1. try to preserve the port if it's available */
       mapping = get_mapping_by_ext_port(original_port, ext_ip, net, zone);
@@ -1128,18 +1128,18 @@ static uint16_t find_appropriate_port(struct net *net, const u16 zone, const uin
   for (i = 0; i < range_size; i++) {
     /* 2. try to find an available port */
     selected = min + ((start + i) % range_size);
-    mapping = get_mapping_by_ext_port(selected, ext_ip, net, zone);
+    mapping = get_mapping_by_ext_port((uint16_t)selected, ext_ip, net, zone);
     if (mapping == NULL) {
-      return selected;
+      return (uint16_t)selected;
     }
   }
 
   /* 3. at least we tried. override a previous mapping. */
   selected = min + start;
-  mapping = get_mapping_by_ext_port(selected, ext_ip, net, zone);
+  mapping = get_mapping_by_ext_port((uint16_t)selected, ext_ip, net, zone);
   kill_mapping(mapping);
 
-  return selected;
+  return (uint16_t)selected;
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
