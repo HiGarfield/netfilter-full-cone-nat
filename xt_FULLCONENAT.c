@@ -1439,6 +1439,14 @@ static void fullconenat_notifier_put(struct net *net, bool force)
 #endif
     fn->notifier_registered = 0;
 
+#if !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
+    /* In non-chain kernels the unregister helper only clears the RCU
+     * pointer; wait for a grace period so no in-flight callback can
+     * still dereference fn->notifier before the netns storage is
+     * freed or this module is unloaded. */
+    synchronize_rcu();
+#endif
+
     pr_debug("xt_FULLCONENAT: fullconenat_notifier_put(): ct_event_notifier unregistered\n");
   }
 
