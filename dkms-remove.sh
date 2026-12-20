@@ -1,7 +1,8 @@
 #!/bin/bash
+set -e
 
 PKG_NAME=fullconenat
 PKG_VERSION=1.0
 
-dkms remove ${PKG_NAME}/${PKG_VERSION} --all
-rm -r /usr/src/${PKG_NAME}-${PKG_VERSION}
+dkms remove "${PKG_NAME}/${PKG_VERSION}" --all
+rm -rf "/usr/src/${PKG_NAME}-${PKG_VERSION}"
