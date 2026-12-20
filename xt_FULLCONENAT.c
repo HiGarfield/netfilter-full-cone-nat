@@ -936,6 +936,21 @@ static struct nat_mapping* get_mapping_by_ext_port(const uint16_t port, const __
   return NULL;
 }
 
+static bool fullconenat_tuple_alive(const struct tuple_list *item) {
+  struct nf_conntrack_tuple_hash *tuple_hash;
+  struct nf_conn *ct;
+
+  tuple_hash = fullconenat_find_get(item->net, &item->zone, &item->tuple_original);
+  if (tuple_hash == NULL)
+    return false;
+
+  ct = nf_ct_tuplehash_to_ctrack(tuple_hash);
+  if (likely(ct != NULL))
+    nf_ct_put(ct);
+
+  return true;
+}
+
 static void handle_dying_tuples(void) {
   LIST_HEAD(processed_list);
   struct list_head *iter, *tmp, *iter_2, *tmp_2;
@@ -956,6 +971,12 @@ static void handle_dying_tuples(void) {
 
   list_for_each_safe(iter, tmp, &dying_tuple_list) {
     item = list_entry(iter, struct tuple_list, list);
+
+    /* A new conntrack may reuse the same tuple after the old one was
+     * destroyed.  If that tuple is alive again, this queued destroy
+     * event is stale and must not drop the new mapping entry. */
+    if (fullconenat_tuple_alive(item))
+      goto next;
 
     /* we dont know the conntrack direction for now so we try in both ways. */
     ct_tuple = &(item->tuple_original);
