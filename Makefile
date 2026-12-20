@@ -14,7 +14,7 @@ XTABLES_LIBDIR ?= $(shell pkg-config xtables --variable=xtlibdir)
 	$(CC) ${CFLAGS} -fPIC -c -o $@ $<
 
 all: libipt_FULLCONENAT.so libip6t_FULLCONENAT.so
-	$(MAKE) -C /lib/modules/$(KVERSION)/build M=$(PWD) modules
+	$(MAKE) -C /lib/modules/$(KVERSION)/build M=$(CURDIR) modules
 	strip --strip-debug xt_FULLCONENAT.ko
 clean:
 	$(MAKE) -C /lib/modules/$(KVERSION)/build M=$(PWD) clean
