@@ -952,6 +952,7 @@ static bool fullconenat_tuple_alive(const struct tuple_list *item) {
 }
 
 static void handle_dying_tuples(void) {
+  LIST_HEAD(todo_list);
   LIST_HEAD(processed_list);
   struct list_head *iter, *tmp, *iter_2, *tmp_2;
   struct tuple_list *item;
@@ -963,13 +964,22 @@ static void handle_dying_tuples(void) {
 #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
   struct nat_mapping6 *mapping6;
   union nf_inet_addr *ip6, *ext_ip6;
-  spin_lock_bh(&fullconenat6_lock);
 #endif
 
-  spin_lock_bh(&fullconenat_lock);
+  /* Move the pending events to a private list without holding the
+   * conntrack lookups below (and their nf_ct_put()) under the dying
+   * list lock, which would invert the lock order against the conntrack
+   * per-cpu lock held while invoking ct_event_cb(). */
   spin_lock_bh(&dying_tuple_list_lock);
+  list_splice_init(&dying_tuple_list, &todo_list);
+  spin_unlock_bh(&dying_tuple_list_lock);
 
-  list_for_each_safe(iter, tmp, &dying_tuple_list) {
+#if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+  spin_lock_bh(&fullconenat6_lock);
+#endif
+  spin_lock_bh(&fullconenat_lock);
+
+  list_for_each_safe(iter, tmp, &todo_list) {
     item = list_entry(iter, struct tuple_list, list);
 
     /* A new conntrack may reuse the same tuple after the old one was
@@ -1075,7 +1085,6 @@ next:
     list_move(&item->list, &processed_list);
   }
 
-  spin_unlock_bh(&dying_tuple_list_lock);
   spin_unlock_bh(&fullconenat_lock);
 #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
   spin_unlock_bh(&fullconenat6_lock);
