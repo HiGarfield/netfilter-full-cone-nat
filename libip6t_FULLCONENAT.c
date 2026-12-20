@@ -127,7 +127,7 @@ static void FULLCONENAT_parse(struct xt_option_call *cb)
 	    || entry->ipv6.proto == IPPROTO_UDP
 	    || entry->ipv6.proto == IPPROTO_SCTP
 	    || entry->ipv6.proto == IPPROTO_DCCP
-	    || entry->ipv6.proto == IPPROTO_ICMP)
+	    || entry->ipv6.proto == IPPROTO_ICMPV6)
 		portok = 1;
 	else
 		portok = 0;
