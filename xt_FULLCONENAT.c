@@ -1560,10 +1560,27 @@ static int __init fullconenat_tg_init(void)
 #endif
 
   ret = xt_register_targets(tg_reg, ARRAY_SIZE(tg_reg));
-  if (unlikely(ret))
+  if (unlikely(ret)) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
+    goto err_masq;
+#else
     goto err;
+#endif
+  }
   return 0;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
+err_masq:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)
+  nf_nat_masquerade_inet_unregister_notifiers();
+#else
+#if IS_ENABLED(CONFIG_NF_NAT_MASQUERADE_IPV6)
+  nf_nat_masquerade_ipv6_unregister_notifier();
+#endif
+  nf_nat_masquerade_ipv4_unregister_notifier();
+#endif
+  goto err;
+#endif
 err:
   unregister_pernet_subsys(&fullconenat_net_ops);
   if (wq) {
