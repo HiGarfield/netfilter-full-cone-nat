@@ -17,7 +17,7 @@ all: libipt_FULLCONENAT.so libip6t_FULLCONENAT.so
 	$(MAKE) -C /lib/modules/$(KVERSION)/build M=$(CURDIR) modules
 	strip --strip-debug xt_FULLCONENAT.ko
 clean:
-	$(MAKE) -C /lib/modules/$(KVERSION)/build M=$(PWD) clean
+	$(MAKE) -C /lib/modules/$(KVERSION)/build M=$(CURDIR) clean
 	$(RM) libipt_FULLCONENAT.so libipt_FULLCONENAT.o libip6t_FULLCONENAT.so libip6t_FULLCONENAT.o
 install: all
 	@test -n "$(XTABLES_LIBDIR)" || \
