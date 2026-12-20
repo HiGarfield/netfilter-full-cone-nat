@@ -204,15 +204,17 @@ static void gc_worker(struct work_struct *work);
 static struct workqueue_struct *wq __read_mostly = NULL;
 static DECLARE_DELAYED_WORK(gc_worker_wk, gc_worker);
 
-static char tuple_tmp_string[512];
+static char tuple_tmp_string4[512];
 
 #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+static char tuple_tmp_string6[512];
+
 /* non-atomic: can only be called serially within lock zones. */
 static char* nf_ct_stringify_tuple6(const struct nf_conntrack_tuple *t) {
-  snprintf(tuple_tmp_string, sizeof(tuple_tmp_string), "[%pI6c]:%hu -> [%pI6c]:%hu",
+  snprintf(tuple_tmp_string6, sizeof(tuple_tmp_string6), "[%pI6c]:%hu -> [%pI6c]:%hu",
          &t->src.u3.ip6, be16_to_cpu(t->src.u.all),
          &t->dst.u3.ip6, be16_to_cpu(t->dst.u.all));
-  return tuple_tmp_string;
+  return tuple_tmp_string6;
 }
 
 static struct nat_mapping6* allocate_mapping6(const union nf_inet_addr *int_addr, const uint16_t int_port, const uint16_t port, const union nf_inet_addr *addr) {
@@ -670,10 +672,10 @@ static unsigned int fullconenat_tg6(struct sk_buff *skb, const struct xt_action_
 
 /* non-atomic: can only be called serially within lock zones. */
 static char* nf_ct_stringify_tuple(const struct nf_conntrack_tuple *t) {
-  snprintf(tuple_tmp_string, sizeof(tuple_tmp_string), "%pI4:%hu -> %pI4:%hu",
+  snprintf(tuple_tmp_string4, sizeof(tuple_tmp_string4), "%pI4:%hu -> %pI4:%hu",
          &t->src.u3.ip, be16_to_cpu(t->src.u.all),
          &t->dst.u3.ip, be16_to_cpu(t->dst.u.all));
-  return tuple_tmp_string;
+  return tuple_tmp_string4;
 }
 
 static struct nat_mapping* allocate_mapping(const __be32 int_addr, const uint16_t int_port, const uint16_t port, const __be32 addr) {
