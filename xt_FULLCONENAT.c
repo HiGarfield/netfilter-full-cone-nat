@@ -27,6 +27,7 @@
 #include <net/addrconf.h>
 #endif
 #include <linux/netfilter/x_tables.h>
+#include <net/net_namespace.h>
 #include <net/netfilter/nf_nat.h>
 #include <net/netfilter/nf_conntrack.h>
 #include <net/netfilter/nf_conntrack_zones.h>
@@ -102,6 +103,46 @@ static inline unsigned int xt_hooknum(const struct xt_action_param *par) {
 
 #endif
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+typedef struct nf_conntrack_zone fullconenat_zone_t;
+#else
+typedef u16 fullconenat_zone_t;
+#endif
+
+static inline void fullconenat_zone_from_ct(fullconenat_zone_t *dst, const struct nf_conn *ct) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+  *dst = *nf_ct_zone(ct);
+#else
+  *dst = nf_ct_zone(ct);
+#endif
+}
+
+static inline bool fullconenat_zone_equal(const fullconenat_zone_t *a, const fullconenat_zone_t *b) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+  return a->id == b->id && a->flags == b->flags && a->dir == b->dir;
+#else
+  return *a == *b;
+#endif
+}
+
+static inline u16 fullconenat_zone_id(const fullconenat_zone_t *zone) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+  return zone->id;
+#else
+  return *zone;
+#endif
+}
+
+static inline struct nf_conntrack_tuple_hash *fullconenat_find_get(
+    struct net *net, const fullconenat_zone_t *zone,
+    const struct nf_conntrack_tuple *tuple) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+  return nf_conntrack_find_get(net, zone, tuple);
+#else
+  return nf_conntrack_find_get(net, *zone, tuple);
+#endif
+}
+
 struct nat_mapping_original_tuple {
   struct nf_conntrack_tuple tuple;
 
@@ -109,6 +150,9 @@ struct nat_mapping_original_tuple {
 };
 
 struct nat_mapping {
+  struct net *net;   /* network namespace owning this mapping */
+  fullconenat_zone_t zone; /* conntrack zone owning this mapping */
+
   uint16_t port;     /* external source port */
   __be32 addr;       /* external source ip address */
 
@@ -127,6 +171,9 @@ struct nat_mapping {
 
 #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
 struct nat_mapping6 {
+  struct net *net;   /* network namespace owning this mapping */
+  fullconenat_zone_t zone; /* conntrack zone owning this mapping */
+
   uint16_t port;     /* external source port */
   union nf_inet_addr addr;       /* external source ip address */
 
@@ -147,6 +194,8 @@ struct nat_mapping6 {
 struct tuple_list {
   struct nf_conntrack_tuple tuple_original;
   struct nf_conntrack_tuple tuple_reply;
+  struct net *net;
+  fullconenat_zone_t zone;
   struct list_head list;
 };
 
@@ -217,7 +266,7 @@ static char* nf_ct_stringify_tuple6(const struct nf_conntrack_tuple *t) {
   return tuple_tmp_string6;
 }
 
-static struct nat_mapping6* allocate_mapping6(const union nf_inet_addr *int_addr, const uint16_t int_port, const uint16_t port, const union nf_inet_addr *addr) {
+static struct nat_mapping6* allocate_mapping6(struct net *net, const fullconenat_zone_t *zone, const union nf_inet_addr *int_addr, const uint16_t int_port, const uint16_t port, const union nf_inet_addr *addr) {
   struct nat_mapping6 *p_new;
   u32 hash_src;
 
@@ -226,6 +275,8 @@ static struct nat_mapping6* allocate_mapping6(const union nf_inet_addr *int_addr
     pr_debug("xt_FULLCONENAT: ERROR: kmalloc() for new nat_mapping failed.\n");
     return NULL;
   }
+  p_new->net = net;
+  p_new->zone = *zone;
   p_new->addr = *addr;
   p_new->port = port;
   p_new->int_addr = *int_addr;
@@ -268,12 +319,14 @@ static void add_original_tuple_to_mapping6(struct nat_mapping6 *mapping, const s
   (mapping->refer_count)++;
 }
 
-static struct nat_mapping6* get_mapping6_by_int_src(const union nf_inet_addr *src_ip, const uint16_t src_port, const union nf_inet_addr *ext_ip) {
+static struct nat_mapping6* get_mapping6_by_int_src(const union nf_inet_addr *src_ip, const uint16_t src_port, const union nf_inet_addr *ext_ip, struct net *net, const fullconenat_zone_t *zone) {
   struct nat_mapping6 *p_current;
   u32 hash_src = jhash2((const u32 *)src_ip->all, 4, (u32)src_port);
 
   hash_for_each_possible(mapping6_table_by_int_src, p_current, node_by_int_src, hash_src) {
-    if (nf_inet_addr_cmp(&p_current->int_addr, src_ip) && p_current->int_port == src_port && nf_inet_addr_cmp(&p_current->addr, ext_ip)) {
+    if (p_current->net == net && fullconenat_zone_equal(&p_current->zone, zone) &&
+        nf_inet_addr_cmp(&p_current->int_addr, src_ip) && p_current->int_port == src_port &&
+        nf_inet_addr_cmp(&p_current->addr, ext_ip)) {
       return p_current;
     }
   }
@@ -281,12 +334,15 @@ static struct nat_mapping6* get_mapping6_by_int_src(const union nf_inet_addr *sr
   return NULL;
 }
 
-static struct nat_mapping6* get_mapping6_by_int_src_inrange(const union nf_inet_addr *src_ip, const uint16_t src_port, const union nf_inet_addr *min_ip, const union nf_inet_addr *max_ip) {
+static struct nat_mapping6* get_mapping6_by_int_src_inrange(const union nf_inet_addr *src_ip, const uint16_t src_port, const union nf_inet_addr *min_ip, const union nf_inet_addr *max_ip, struct net *net, const fullconenat_zone_t *zone) {
   struct nat_mapping6 *p_current;
   u32 hash_src = jhash2((const u32 *)src_ip->all, 4, (u32)src_port);
 
   hash_for_each_possible(mapping6_table_by_int_src, p_current, node_by_int_src, hash_src) {
-    if (nf_inet_addr_cmp(&p_current->int_addr, src_ip) && p_current->int_port == src_port && memcmp(&p_current->addr, min_ip, sizeof(union nf_inet_addr)) >= 0 && memcmp(&p_current->addr, max_ip, sizeof(union nf_inet_addr)) <= 0) {
+    if (p_current->net == net && fullconenat_zone_equal(&p_current->zone, zone) &&
+        nf_inet_addr_cmp(&p_current->int_addr, src_ip) && p_current->int_port == src_port &&
+        memcmp(&p_current->addr, min_ip, sizeof(union nf_inet_addr)) >= 0 &&
+        memcmp(&p_current->addr, max_ip, sizeof(union nf_inet_addr)) <= 0) {
       return p_current;
     }
   }
@@ -316,11 +372,7 @@ static void kill_mapping6(struct nat_mapping6 *mapping) {
 /* check if a mapping is valid.
  * possibly delete and free an invalid mapping.
  * the mapping should not be used anymore after check_mapping6() returns 0. */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static int check_mapping6(struct nat_mapping6* mapping, struct net *net, const struct nf_conntrack_zone *zone) {
-#else
-static int check_mapping6(struct nat_mapping6* mapping, struct net *net, const u16 zone) {
-#endif
+static int check_mapping6(struct nat_mapping6* mapping) {
   struct list_head *iter, *tmp;
   struct nat_mapping_original_tuple *original_tuple_item;
   struct nf_conntrack_tuple_hash *tuple_hash;
@@ -332,7 +384,7 @@ static int check_mapping6(struct nat_mapping6* mapping, struct net *net, const u
   list_for_each_safe(iter, tmp, &mapping->original_tuple_list) {
     original_tuple_item = list_entry(iter, struct nat_mapping_original_tuple, node);
 
-    tuple_hash = nf_conntrack_find_get(net, zone, &original_tuple_item->tuple);
+    tuple_hash = fullconenat_find_get(mapping->net, &mapping->zone, &original_tuple_item->tuple);
 
     if (tuple_hash == NULL) {
       pr_debug("xt_FULLCONENAT: check_mapping6(): tuple %s dying/unconfirmed. free this tuple.\n", nf_ct_stringify_tuple6(&original_tuple_item->tuple));
@@ -359,16 +411,15 @@ static int check_mapping6(struct nat_mapping6* mapping, struct net *net, const u
   }
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static struct nat_mapping6* get_mapping6_by_ext_port(const uint16_t port, const union nf_inet_addr *ext_ip, struct net *net, const struct nf_conntrack_zone *zone) {
-#else
-static struct nat_mapping6* get_mapping6_by_ext_port(const uint16_t port, const union nf_inet_addr *ext_ip, struct net *net, const u16 zone) {
-#endif
+static struct nat_mapping6* get_mapping6_by_ext_port(const uint16_t port, const union nf_inet_addr *ext_ip, struct net *net, const fullconenat_zone_t *zone) {
   struct nat_mapping6 *p_current;
   struct hlist_node *tmp;
 
   hash_for_each_possible_safe(mapping6_table_by_ext_port, p_current, tmp, node_by_ext_port, port) {
-    if (p_current->port == port && check_mapping6(p_current, net, zone) && nf_inet_addr_cmp(&p_current->addr, ext_ip)) {
+    if (p_current->port == port && p_current->net == net &&
+        fullconenat_zone_equal(&p_current->zone, zone) &&
+        nf_inet_addr_cmp(&p_current->addr, ext_ip) &&
+        check_mapping6(p_current)) {
       return p_current;
     }
   }
@@ -376,11 +427,7 @@ static struct nat_mapping6* get_mapping6_by_ext_port(const uint16_t port, const 
   return NULL;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static uint16_t find_appropriate_port6(struct net *net, const struct nf_conntrack_zone *zone, const uint16_t original_port, const union nf_inet_addr *ext_ip, const struct nf_nat_range *range) {
-#else
-static uint16_t find_appropriate_port6(struct net *net, const u16 zone, const uint16_t original_port, const union nf_inet_addr *ext_ip, const struct nf_nat_range *range) {
-#endif
+static uint16_t find_appropriate_port6(struct net *net, const fullconenat_zone_t *zone, const uint16_t original_port, const union nf_inet_addr *ext_ip, const struct nf_nat_range *range) {
   u32 min, start, selected, range_size, i;
   struct nat_mapping6* mapping = NULL;
 
@@ -442,22 +489,14 @@ static uint16_t find_appropriate_port6(struct net *net, const u16 zone, const ui
   return (uint16_t)selected;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static void find_leastused_ip6(const struct nf_conntrack_zone *zone, const struct nf_nat_range *range, const union nf_inet_addr *src, const union nf_inet_addr *dst, union nf_inet_addr *var_ipp)
-#else
-static void find_leastused_ip6(const u16 zone, const struct nf_nat_range *range, const union nf_inet_addr *src, const union nf_inet_addr *dst, union nf_inet_addr *var_ipp)
-#endif
+static void find_leastused_ip6(const fullconenat_zone_t *zone, const struct nf_nat_range *range, const union nf_inet_addr *src, const union nf_inet_addr *dst, union nf_inet_addr *var_ipp)
 {
   unsigned int i;
   /* Host order */
   u32 minip, maxip, j, dist;
   bool full_range;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-  j = jhash2((const u32 *)src, 4, range->flags & NF_NAT_RANGE_PERSISTENT ? 0 : dst->all[3] ^ zone->id);
-#else
-  j = jhash2((const u32 *)src, 4, range->flags & NF_NAT_RANGE_PERSISTENT ? 0 : dst->all[3] ^ zone);
-#endif
+  j = jhash2((const u32 *)src, 4, range->flags & NF_NAT_RANGE_PERSISTENT ? 0 : dst->all[3] ^ fullconenat_zone_id(zone));
 
   full_range = false;
   for (i = 0; i <= 3; i++) {
@@ -489,11 +528,8 @@ static unsigned int fullconenat_tg6(struct sk_buff *skb, const struct xt_action_
 {
   const struct nf_nat_range *range;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-  const struct nf_conntrack_zone *zone;
-#else
-  u16 zone;
-#endif
+  fullconenat_zone_t zone_storage;
+  const fullconenat_zone_t *zone;
   struct net *net;
   struct nf_conn *ct;
   enum ip_conntrack_info ctinfo;
@@ -523,7 +559,8 @@ static unsigned int fullconenat_tg6(struct sk_buff *skb, const struct xt_action_
 
   ct = nf_ct_get(skb, &ctinfo);
   net = nf_ct_net(ct);
-  zone = nf_ct_zone(ct);
+  zone = &zone_storage;
+  fullconenat_zone_from_ct(&zone_storage, ct);
 
   /* nf_nat_setup_info() reads the whole range, so clear every field
    * (e.g. base_proto) instead of leaving stack garbage in it. */
@@ -596,11 +633,11 @@ static unsigned int fullconenat_tg6(struct sk_buff *skb, const struct xt_action_
       spin_lock_bh(&fullconenat6_lock);
 
       if (!nf_inet_addr_cmp(&newrange.min_addr, &newrange.max_addr))
-        src_mapping = get_mapping6_by_int_src_inrange(ip, original_port, &newrange.min_addr, &newrange.max_addr);
+        src_mapping = get_mapping6_by_int_src_inrange(ip, original_port, &newrange.min_addr, &newrange.max_addr, net, zone);
       else
-        src_mapping = get_mapping6_by_int_src(ip, original_port, &newrange.min_addr);
+        src_mapping = get_mapping6_by_int_src(ip, original_port, &newrange.min_addr, net, zone);
 
-      if (src_mapping != NULL && check_mapping6(src_mapping, net, zone)) {
+      if (src_mapping != NULL && check_mapping6(src_mapping)) {
 
         /* outbound nat: if a previously established mapping is active,
          * we will reuse that mapping. */
@@ -655,7 +692,7 @@ static unsigned int fullconenat_tg6(struct sk_buff *skb, const struct xt_action_
     /* save the mapping information into our mapping table */
     mapping = src_mapping;
     if (mapping == NULL) {
-      mapping = allocate_mapping6(ip, original_port, port, &(ct_tuple->dst).u3);
+      mapping = allocate_mapping6(net, zone, ip, original_port, port, &(ct_tuple->dst).u3);
     }
     if (likely(mapping != NULL)) {
       add_original_tuple_to_mapping6(mapping, ct_tuple_origin);
@@ -686,7 +723,7 @@ static char* nf_ct_stringify_tuple(const struct nf_conntrack_tuple *t) {
   return tuple_tmp_string4;
 }
 
-static struct nat_mapping* allocate_mapping(const __be32 int_addr, const uint16_t int_port, const uint16_t port, const __be32 addr) {
+static struct nat_mapping* allocate_mapping(struct net *net, const fullconenat_zone_t *zone, const __be32 int_addr, const uint16_t int_port, const uint16_t port, const __be32 addr) {
   struct nat_mapping *p_new;
   u32 hash_src;
 
@@ -695,6 +732,8 @@ static struct nat_mapping* allocate_mapping(const __be32 int_addr, const uint16_
     pr_debug("xt_FULLCONENAT: ERROR: kmalloc() for new nat_mapping failed.\n");
     return NULL;
   }
+  p_new->net = net;
+  p_new->zone = *zone;
   p_new->addr = addr;
   p_new->port = port;
   p_new->int_addr = int_addr;
@@ -737,12 +776,14 @@ static void add_original_tuple_to_mapping(struct nat_mapping *mapping, const str
   (mapping->refer_count)++;
 }
 
-static struct nat_mapping* get_mapping_by_int_src(const __be32 src_ip, const uint16_t src_port, const __be32 ext_ip) {
+static struct nat_mapping* get_mapping_by_int_src(const __be32 src_ip, const uint16_t src_port, const __be32 ext_ip, struct net *net, const fullconenat_zone_t *zone) {
   struct nat_mapping *p_current;
   u32 hash_src = jhash_1word((u32)src_ip, (u32)src_port);
 
   hash_for_each_possible(mapping_table_by_int_src, p_current, node_by_int_src, hash_src) {
-    if (p_current->int_addr == src_ip && p_current->int_port == src_port && p_current->addr == ext_ip) {
+    if (p_current->net == net && fullconenat_zone_equal(&p_current->zone, zone) &&
+        p_current->int_addr == src_ip && p_current->int_port == src_port &&
+        p_current->addr == ext_ip) {
       return p_current;
     }
   }
@@ -750,12 +791,15 @@ static struct nat_mapping* get_mapping_by_int_src(const __be32 src_ip, const uin
   return NULL;
 }
 
-static struct nat_mapping* get_mapping_by_int_src_inrange(const __be32 src_ip, const uint16_t src_port, const __be32 min_ip, const __be32 max_ip) {
+static struct nat_mapping* get_mapping_by_int_src_inrange(const __be32 src_ip, const uint16_t src_port, const __be32 min_ip, const __be32 max_ip, struct net *net, const fullconenat_zone_t *zone) {
   struct nat_mapping *p_current;
   u32 hash_src = jhash_1word((u32)src_ip, (u32)src_port);
 
   hash_for_each_possible(mapping_table_by_int_src, p_current, node_by_int_src, hash_src) {
-    if (p_current->int_addr == src_ip && p_current->int_port == src_port && memcmp(&p_current->addr, &min_ip, sizeof(__be32)) >=0 && memcmp(&p_current->addr, &max_ip, sizeof(__be32)) <= 0) {
+    if (p_current->net == net && fullconenat_zone_equal(&p_current->zone, zone) &&
+        p_current->int_addr == src_ip && p_current->int_port == src_port &&
+        memcmp(&p_current->addr, &min_ip, sizeof(__be32)) >= 0 &&
+        memcmp(&p_current->addr, &max_ip, sizeof(__be32)) <= 0) {
       return p_current;
     }
   }
@@ -780,6 +824,31 @@ static void kill_mapping(struct nat_mapping *mapping) {
   hash_del(&mapping->node_by_ext_port);
   hash_del(&mapping->node_by_int_src);
   kfree(mapping);
+}
+
+static void destroy_net_mappings(struct net *net) {
+  struct nat_mapping *p_current;
+#if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+  struct nat_mapping6 *p6_current;
+#endif
+  struct hlist_node *tmp;
+  int i;
+
+  spin_lock_bh(&fullconenat_lock);
+  hash_for_each_safe(mapping_table_by_ext_port, i, tmp, p_current, node_by_ext_port) {
+    if (p_current->net == net)
+      kill_mapping(p_current);
+  }
+  spin_unlock_bh(&fullconenat_lock);
+
+#if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+  spin_lock_bh(&fullconenat6_lock);
+  hash_for_each_safe(mapping6_table_by_ext_port, i, tmp, p6_current, node_by_ext_port) {
+    if (p6_current->net == net)
+      kill_mapping6(p6_current);
+  }
+  spin_unlock_bh(&fullconenat6_lock);
+#endif
 }
 
 static void destroy_mappings(void) {
@@ -812,11 +881,7 @@ static void destroy_mappings(void) {
 /* check if a mapping is valid.
  * possibly delete and free an invalid mapping.
  * the mapping should not be used anymore after check_mapping() returns 0. */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static int check_mapping(struct nat_mapping* mapping, struct net *net, const struct nf_conntrack_zone *zone) {
-#else
-static int check_mapping(struct nat_mapping* mapping, struct net *net, const u16 zone) {
-#endif
+static int check_mapping(struct nat_mapping* mapping) {
   struct list_head *iter, *tmp;
   struct nat_mapping_original_tuple *original_tuple_item;
   struct nf_conntrack_tuple_hash *tuple_hash;
@@ -828,7 +893,7 @@ static int check_mapping(struct nat_mapping* mapping, struct net *net, const u16
   list_for_each_safe(iter, tmp, &mapping->original_tuple_list) {
     original_tuple_item = list_entry(iter, struct nat_mapping_original_tuple, node);
 
-    tuple_hash = nf_conntrack_find_get(net, zone, &original_tuple_item->tuple);
+    tuple_hash = fullconenat_find_get(mapping->net, &mapping->zone, &original_tuple_item->tuple);
 
     if (tuple_hash == NULL) {
       pr_debug("xt_FULLCONENAT: check_mapping(): tuple %s dying/unconfirmed. free this tuple.\n", nf_ct_stringify_tuple(&original_tuple_item->tuple));
@@ -855,16 +920,15 @@ static int check_mapping(struct nat_mapping* mapping, struct net *net, const u16
   }
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static struct nat_mapping* get_mapping_by_ext_port(const uint16_t port, const __be32 ext_ip, struct net *net, const struct nf_conntrack_zone *zone) {
-#else
-static struct nat_mapping* get_mapping_by_ext_port(const uint16_t port, const __be32 ext_ip, struct net *net, const u16 zone) {
-#endif
+static struct nat_mapping* get_mapping_by_ext_port(const uint16_t port, const __be32 ext_ip, struct net *net, const fullconenat_zone_t *zone) {
   struct nat_mapping *p_current;
   struct hlist_node *tmp;
 
   hash_for_each_possible_safe(mapping_table_by_ext_port, p_current, tmp, node_by_ext_port, port) {
-    if (p_current->port == port && check_mapping(p_current, net, zone) && p_current->addr == ext_ip) {
+    if (p_current->port == port && p_current->net == net &&
+        fullconenat_zone_equal(&p_current->zone, zone) &&
+        p_current->addr == ext_ip &&
+        check_mapping(p_current)) {
       return p_current;
     }
   }
@@ -873,6 +937,7 @@ static struct nat_mapping* get_mapping_by_ext_port(const uint16_t port, const __
 }
 
 static void handle_dying_tuples(void) {
+  LIST_HEAD(processed_list);
   struct list_head *iter, *tmp, *iter_2, *tmp_2;
   struct tuple_list *item;
   struct nf_conntrack_tuple *ct_tuple;
@@ -899,13 +964,13 @@ static void handle_dying_tuples(void) {
       ip6 = &(ct_tuple->src).u3;
       port = be16_to_cpu((ct_tuple->src).u.udp.port);
       ext_ip6 = &item->tuple_reply.dst.u3;
-      mapping6 = get_mapping6_by_int_src(ip6, port, ext_ip6);
+      mapping6 = get_mapping6_by_int_src(ip6, port, ext_ip6, item->net, &item->zone);
       if (mapping6 == NULL) {
         ext_ip6 = &(ct_tuple->dst).u3;
         ct_tuple = &(item->tuple_reply);
         ip6 = &(ct_tuple->src).u3;
         port = be16_to_cpu((ct_tuple->src).u.udp.port);
-        mapping6 = get_mapping6_by_int_src(ip6, port, ext_ip6);
+        mapping6 = get_mapping6_by_int_src(ip6, port, ext_ip6, item->net, &item->zone);
         if (mapping6 != NULL) {
           pr_debug("xt_FULLCONENAT: handle_dying_tuples(): INBOUND dying conntrack at ext port %d\n", mapping6->port);
         }
@@ -947,13 +1012,13 @@ static void handle_dying_tuples(void) {
     ip = (ct_tuple->src).u3.ip;
     port = be16_to_cpu((ct_tuple->src).u.udp.port);
     ext_ip = item->tuple_reply.dst.u3.ip;
-    mapping = get_mapping_by_int_src(ip, port, ext_ip);
+    mapping = get_mapping_by_int_src(ip, port, ext_ip, item->net, &item->zone);
     if (mapping == NULL) {
       ext_ip = (ct_tuple->dst).u3.ip;
       ct_tuple = &(item->tuple_reply);
       ip = (ct_tuple->src).u3.ip;
       port = be16_to_cpu((ct_tuple->src).u.udp.port);
-      mapping = get_mapping_by_int_src(ip, port, ext_ip);
+      mapping = get_mapping_by_int_src(ip, port, ext_ip, item->net, &item->zone);
       if (mapping != NULL) {
         pr_debug("xt_FULLCONENAT: handle_dying_tuples(): INBOUND dying conntrack at ext port %d\n", mapping->port);
       }
@@ -986,8 +1051,7 @@ static void handle_dying_tuples(void) {
     }
 
 next:
-    list_del(&item->list);
-    kfree(item);
+    list_move(&item->list, &processed_list);
   }
 
   spin_unlock_bh(&dying_tuple_list_lock);
@@ -995,6 +1059,13 @@ next:
 #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
   spin_unlock_bh(&fullconenat6_lock);
 #endif
+
+  list_for_each_safe(iter, tmp, &processed_list) {
+    item = list_entry(iter, struct tuple_list, list);
+    list_del(&item->list);
+    put_net(item->net);
+    kfree(item);
+  }
 }
 
 static void gc_worker(struct work_struct *work) {
@@ -1015,6 +1086,7 @@ static int ct_event_cb(unsigned int events, struct nf_ct_event *item) {
   uint8_t protonum;
   struct tuple_list *dying_tuple_item;
   struct workqueue_struct *gc_wq;
+  struct net *ct_net;
 
   ct = item->ct;
   /* we handle only conntrack destroy events */
@@ -1045,8 +1117,16 @@ static int ct_event_cb(unsigned int events, struct nf_ct_event *item) {
     return 0;
   }
 
+  ct_net = maybe_get_net(nf_ct_net(ct));
+  if (ct_net == NULL) {
+    kfree(dying_tuple_item);
+    return 0;
+  }
+
   memcpy(&(dying_tuple_item->tuple_original), ct_tuple_original, sizeof(struct nf_conntrack_tuple));
   memcpy(&(dying_tuple_item->tuple_reply), ct_tuple_reply, sizeof(struct nf_conntrack_tuple));
+  dying_tuple_item->net = ct_net;
+  fullconenat_zone_from_ct(&dying_tuple_item->zone, ct);
 
   spin_lock_bh(&dying_tuple_list_lock);
 
@@ -1091,11 +1171,7 @@ static __be32 get_device_ip(const struct net_device* dev) {
   }
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static uint16_t find_appropriate_port(struct net *net, const struct nf_conntrack_zone *zone, const uint16_t original_port, const __be32 ext_ip, const struct nf_nat_ipv4_range *range) {
-#else
-static uint16_t find_appropriate_port(struct net *net, const u16 zone, const uint16_t original_port, const __be32 ext_ip, const struct nf_nat_ipv4_range *range) {
-#endif
+static uint16_t find_appropriate_port(struct net *net, const fullconenat_zone_t *zone, const uint16_t original_port, const __be32 ext_ip, const struct nf_nat_ipv4_range *range) {
   u32 min, start, selected, range_size, i;
   struct nat_mapping* mapping = NULL;
 
@@ -1157,20 +1233,12 @@ static uint16_t find_appropriate_port(struct net *net, const u16 zone, const uin
   return (uint16_t)selected;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-static __be32 find_leastused_ip(const struct nf_conntrack_zone *zone, const struct nf_nat_ipv4_range *range, const __be32 src, const __be32 dst)
-#else
-static __be32 find_leastused_ip(const u16 zone, const struct nf_nat_ipv4_range *range, const __be32 src, const __be32 dst)
-#endif
+static __be32 find_leastused_ip(const fullconenat_zone_t *zone, const struct nf_nat_ipv4_range *range, const __be32 src, const __be32 dst)
 {
   /* Host order */
   u32 minip, maxip, j, dist;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-  j = jhash_1word((u32)src, range->flags & NF_NAT_RANGE_PERSISTENT ? 0 : dst ^ zone->id);
-#else
-  j = jhash_1word((u32)src, range->flags & NF_NAT_RANGE_PERSISTENT ? 0 : dst ^ zone);
-#endif
+  j = jhash_1word((u32)src, range->flags & NF_NAT_RANGE_PERSISTENT ? 0 : dst ^ fullconenat_zone_id(zone));
 
   minip = ntohl(range->min_ip);
   maxip = ntohl(range->max_ip);
@@ -1188,11 +1256,8 @@ static unsigned int fullconenat_tg(struct sk_buff *skb, const struct xt_action_p
   const struct nf_nat_ipv4_multi_range_compat *mr;
   const struct nf_nat_ipv4_range *range;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-  const struct nf_conntrack_zone *zone;
-#else
-  u16 zone;
-#endif
+  fullconenat_zone_t zone_storage;
+  const fullconenat_zone_t *zone;
   struct net *net;
   struct nf_conn *ct;
   enum ip_conntrack_info ctinfo;
@@ -1223,7 +1288,8 @@ static unsigned int fullconenat_tg(struct sk_buff *skb, const struct xt_action_p
 
   ct = nf_ct_get(skb, &ctinfo);
   net = nf_ct_net(ct);
-  zone = nf_ct_zone(ct);
+  zone = &zone_storage;
+  fullconenat_zone_from_ct(&zone_storage, ct);
 
   /* nf_nat_setup_info() reads the whole range, so clear every field
    * (e.g. base_proto) instead of leaving stack garbage in it. */
@@ -1298,11 +1364,11 @@ static unsigned int fullconenat_tg(struct sk_buff *skb, const struct xt_action_p
       spin_lock_bh(&fullconenat_lock);
 
       if (newrange.min_addr.ip != newrange.max_addr.ip)
-        src_mapping = get_mapping_by_int_src_inrange(ip, original_port, newrange.min_addr.ip, newrange.max_addr.ip);
+        src_mapping = get_mapping_by_int_src_inrange(ip, original_port, newrange.min_addr.ip, newrange.max_addr.ip, net, zone);
       else
-        src_mapping = get_mapping_by_int_src(ip, original_port, newrange.min_addr.ip);
+        src_mapping = get_mapping_by_int_src(ip, original_port, newrange.min_addr.ip, net, zone);
 
-      if (src_mapping != NULL && check_mapping(src_mapping, net, zone)) {
+      if (src_mapping != NULL && check_mapping(src_mapping)) {
 
         /* outbound nat: if a previously established mapping is active,
          * we will reuse that mapping. */
@@ -1357,7 +1423,7 @@ static unsigned int fullconenat_tg(struct sk_buff *skb, const struct xt_action_p
     /* save the mapping information into our mapping table */
     mapping = src_mapping;
     if (mapping == NULL) {
-      mapping = allocate_mapping(ip, original_port, port, (ct_tuple->dst).u3.ip);
+      mapping = allocate_mapping(net, zone, ip, original_port, port, (ct_tuple->dst).u3.ip);
     }
     if (likely(mapping != NULL)) {
       add_original_tuple_to_mapping(mapping, ct_tuple_origin);
@@ -1492,6 +1558,7 @@ static void fullconenat_tg_destroy(const struct xt_tgdtor_param *par)
 static void fullconenat_net_exit(struct net *net)
 {
   fullconenat_notifier_put(net, true);
+  destroy_net_mappings(net);
 }
 
 static struct xt_target tg_reg[] __read_mostly = {
