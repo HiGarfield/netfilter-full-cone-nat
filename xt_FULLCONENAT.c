@@ -1550,7 +1550,11 @@ static void fullconenat_notifier_put(struct net *net, bool force)
 
   if (fn->notifier_registered && (force || fn->refcount <= 0)) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
-    nf_conntrack_unregister_notifier(net);
+    /* Another subsystem may have replaced our callback through the
+     * single-slot notification API; only clear the slot if it still
+     * points to this netns's notifier. */
+    if (READ_ONCE(net->ct.nf_conntrack_event_cb) == &fn->notifier)
+      nf_conntrack_unregister_notifier(net);
 #else
     fullconenat_ct_notifier_unregister(net, &fn->notifier);
 #endif
