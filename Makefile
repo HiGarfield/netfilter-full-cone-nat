@@ -20,7 +20,9 @@ clean:
 	$(MAKE) -C /lib/modules/$(KVERSION)/build M=$(PWD) clean
 	$(RM) libipt_FULLCONENAT.so libipt_FULLCONENAT.o libip6t_FULLCONENAT.so libip6t_FULLCONENAT.o
 install: all
-	install -m 0644 libipt_FULLCONENAT.so libip6t_FULLCONENAT.so $(XTABLES_LIBDIR)/
+	@test -n "$(XTABLES_LIBDIR)" || \
+		{ echo "XTABLES_LIBDIR is not set; install libxtables pkg-config data" >&2; exit 1; }
+	install -m 0644 libipt_FULLCONENAT.so libip6t_FULLCONENAT.so "$(XTABLES_LIBDIR)/"
 .PHONY: all clean install
 
 endif
