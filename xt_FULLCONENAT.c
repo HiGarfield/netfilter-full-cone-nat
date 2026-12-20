@@ -1276,7 +1276,7 @@ static unsigned int fullconenat_tg(struct sk_buff *skb, const struct xt_action_p
       newrange.min_addr.ip = mr->range[0].min_ip;
       newrange.max_addr.ip = mr->range[0].max_ip;
     } else {
-      newrange.min_addr.ip = get_device_ip(skb->dev);
+      newrange.min_addr.ip = get_device_ip(xt_out(par));
       if (unlikely(!newrange.min_addr.ip))
         return NF_DROP;
       newrange.max_addr.ip = newrange.min_addr.ip;
