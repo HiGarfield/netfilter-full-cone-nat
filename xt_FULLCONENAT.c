@@ -1480,6 +1480,15 @@ static int fullconenat_tg_check(const struct xt_tgchk_param *par)
   struct fullconenat_net *fn;
   int ret;
 
+  if (par->family == NFPROTO_IPV4) {
+    const struct nf_nat_ipv4_multi_range_compat *mr = par->targinfo;
+
+    if (mr->rangesize != 1) {
+      printk("xt_FULLCONENAT: invalid rangesize %u\n", mr->rangesize);
+      return -EINVAL;
+    }
+  }
+
   ret = nf_ct_netns_get(par->net, par->family);
   if (ret < 0) {
     printk("xt_FULLCONENAT: warning: nf_ct_netns_get failed for family %d\n", par->family);
