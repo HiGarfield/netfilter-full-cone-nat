@@ -1021,6 +1021,13 @@ static int ct_event_cb(unsigned int events, struct nf_ct_event *item) {
     return 0;
   }
 
+  /* sample it once: module exit clears wq concurrently, and queuing
+   * without a workqueue would leak every queued tuple forever. */
+  gc_wq = READ_ONCE(wq);
+  if (gc_wq == NULL) {
+    return 0;
+  }
+
   dying_tuple_item = kmalloc(sizeof(struct tuple_list), GFP_ATOMIC);
 
   if (dying_tuple_item == NULL) {
@@ -1037,11 +1044,7 @@ static int ct_event_cb(unsigned int events, struct nf_ct_event *item) {
 
   spin_unlock_bh(&dying_tuple_list_lock);
 
-  /* sample it once: module exit clears wq concurrently, and re-reading
-   * it here could hand a NULL pointer to queue_delayed_work(). */
-  gc_wq = READ_ONCE(wq);
-  if (gc_wq != NULL)
-    queue_delayed_work(gc_wq, &gc_worker_wk, msecs_to_jiffies(100));
+  queue_delayed_work(gc_wq, &gc_worker_wk, msecs_to_jiffies(100));
 
   return 0;
 }
