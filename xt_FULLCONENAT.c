@@ -659,6 +659,14 @@ static unsigned int fullconenat_tg6(struct sk_buff *skb, const struct xt_action_
     }
     if (likely(mapping != NULL)) {
       add_original_tuple_to_mapping6(mapping, ct_tuple_origin);
+      if (unlikely(mapping->refer_count == 0)) {
+        /* a fresh mapping whose tuple allocation failed must not stay
+         * in the hash tables without any reference. */
+        kill_mapping6(mapping);
+        mapping = NULL;
+      }
+    }
+    if (likely(mapping != NULL)) {
       pr_debug("xt_FULLCONENAT: fullconenat_tg6(): OUTBOUND: refer_count for mapping at ext_port %d is now %d\n", mapping->port, mapping->refer_count);
     }
 
@@ -1353,6 +1361,14 @@ static unsigned int fullconenat_tg(struct sk_buff *skb, const struct xt_action_p
     }
     if (likely(mapping != NULL)) {
       add_original_tuple_to_mapping(mapping, ct_tuple_origin);
+      if (unlikely(mapping->refer_count == 0)) {
+        /* a fresh mapping whose tuple allocation failed must not stay
+         * in the hash tables without any reference. */
+        kill_mapping(mapping);
+        mapping = NULL;
+      }
+    }
+    if (likely(mapping != NULL)) {
       pr_debug("xt_FULLCONENAT: fullconenat_tg(): OUTBOUND: refer_count for mapping at ext_port %d is now %d\n", mapping->port, mapping->refer_count);
     }
 
