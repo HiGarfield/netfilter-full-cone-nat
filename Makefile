@@ -9,7 +9,7 @@ KVERSION = $(shell uname -r)
 XTABLES_LIBDIR ?= $(shell pkg-config xtables --variable=xtlibdir)
 
 %.so: %.o
-	$(CC) -shared -lxtables -o $@ $^
+	$(CC) -shared -o $@ $^ -lxtables
 %.o: %.c
 	$(CC) ${CFLAGS} -fPIC -c -o $@ $<
 
